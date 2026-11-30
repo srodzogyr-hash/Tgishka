@@ -30,6 +30,7 @@ UPLOADS_DIR = SANDBOX_DIR / "uploads"
 
 # Available Antigravity models for Tgishka model selector
 ANTIGRAVITY_MODELS = [
+    "agy/gemini-4-hydrogen-low",
     "agy/gemini-3.8-flash-high",
     "agy/gemini-3.8-flash-low"
 ]
@@ -116,9 +117,11 @@ def ask_antigravity(chat_id, prompt, media_list=None, save_to_memory=True, model
     chat_id = int(chat_id)
     agy_bin = get_agy_bin()
 
-    # Ensure clean model ID (e.g. gemini-3.8-flash-high or gemini-3.8-flash-low)
+    # Ensure clean model ID (e.g. gemini-4-hydrogen-low, gemini-3.8-flash-high, gemini-3.8-flash-low)
     clean_model = model_id.replace("agy/", "").replace("antigravity/", "").strip()
-    if not clean_model:
+    if "hydrogen" in clean_model:
+        clean_model = "gemini-4-hydrogen-low"
+    elif not clean_model:
         clean_model = "gemini-3.8-flash-high"
     elif "low" in clean_model:
         clean_model = "gemini-3.8-flash-low"
@@ -253,8 +256,11 @@ def ask_antigravity(chat_id, prompt, media_list=None, save_to_memory=True, model
             reply_text = "ИИ не сформировал текстовый ответ."
 
         # Model label display
-        effort_label = "High Reasoning" if "high" in clean_model else "Low / Fast"
-        model_label = f"⚡ Antigravity • Gemini 3.8 Flash ({effort_label})"
+        if "hydrogen" in clean_model:
+            model_label = "⚡ Antigravity • Gemini 4 Hydrogen (Low / Fast)"
+        else:
+            effort_label = "High Reasoning" if "high" in clean_model else "Low / Fast"
+            model_label = f"⚡ Antigravity • Gemini 3.8 Flash ({effort_label})"
 
         # Update bot memory if requested
         if save_to_memory and bot_mod and hasattr(bot_mod, "CHAT_MEMORY"):
