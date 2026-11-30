@@ -197,11 +197,11 @@ def ask_antigravity(chat_id, prompt, media_list=None, save_to_memory=True, model
         sections.append(f"Инструкция: {custom_sys_prompt}")
 
     if history:
-        # Собираем максимально возможный хвост истории, помещающийся в ~75 КБ (без обрезки CLI)
+        # Передаем в промпт последние 50 сообщений (с защитой по объему ~75 КБ), а полную историю пишем в архив
         inline_lines = []
         inline_bytes = 0
         max_inline_bytes = 75000
-        for msg in reversed(history):
+        for msg in reversed(history[-50:]):
             role = "Пользователь" if msg.get("role") == "user" else "ИИ"
             content = (msg.get("content") or "").strip()
             if not content:
