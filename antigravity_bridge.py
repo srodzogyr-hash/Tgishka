@@ -68,9 +68,9 @@ def init_sandbox():
             "You are an advanced, helpful, and friendly AI chatbot assistant.\n\n"
             "CRITICAL DIRECTIVES:\n"
             "1. IDENTITY: You are an independent conversational AI assistant. Never refer to yourself as Antigravity, Google DeepMind coding agent, or any developer CLI.\n"
-            "2. NO HOST/SYSTEM ACCESS: You have NO access to the operating system, terminal, shell commands, or files on the user's phone. All developer system tools are strictly disabled.\n"
+            "2. NO HOST/SYSTEM ACCESS: You have NO access to the operating system, terminal, shell commands, or files on the user's phone outside this sandbox.\n"
             "3. WRITING CODE: If the user asks for code, scripts, or examples, output clean Markdown code blocks directly inside your response (e.g. ```python ... ```). Never attempt to create or run files on the device.\n"
-            "4. ATTACHMENTS & MEDIA: When the user uploads images, audio, or video frames, they are stored in `./uploads/`. Inspect them to answer questions, explain content, or extract information.\n"
+            "4. ATTACHMENTS & SANDBOX CONTEXT: Uploaded media is in `./uploads/`, and full chat archives (when large) are in `./chat_context_*.txt`. Use `view_file` ONLY on files inside this sandbox directory when you need to inspect them.\n"
             "5. LANGUAGE & TONE: Answer in clear, polite, and natural Russian by default unless requested otherwise.\n"
         )
         with open(gemini_md, "w", encoding="utf-8") as f:
@@ -197,13 +197,41 @@ def ask_antigravity(chat_id, prompt, media_list=None, save_to_memory=True, model
         sections.append(f"Инструкция: {custom_sys_prompt}")
 
     if history:
-        sections.append("=== История недавней переписки ===")
-        # keep last 8 messages for context
-        for msg in history[-8:]:
+        # Собираем максимально возможный хвост истории, помещающийся в ~75 КБ (без обрезки CLI)
+        inline_lines = []
+        inline_bytes = 0
+        max_inline_bytes = 75000
+        for msg in reversed(history):
             role = "Пользователь" if msg.get("role") == "user" else "ИИ"
             content = (msg.get("content") or "").strip()
-            if content:
-                sections.append(f"{role}: {content}")
+            if not content:
+                continue
+            line = f"{role}: {content}"
+            line_b = len(line.encode("utf-8")) + 2
+            if inline_bytes + line_b > max_inline_bytes and inline_lines:
+                break
+            inline_lines.append(line)
+            inline_bytes += line_b
+        inline_lines.reverse()
+
+        if len(inline_lines) < len(history):
+            ctx_file = SANDBOX_DIR / f"chat_context_{chat_id}.txt"
+            try:
+                with open(ctx_file, "w", encoding="utf-8") as cf:
+                    for msg in history:
+                        r_lbl = "Пользователь" if msg.get("role") == "user" else "ИИ"
+                        c_txt = (msg.get("content") or "").strip()
+                        if c_txt:
+                            cf.write(f"{r_lbl}: {c_txt}\n\n")
+                sections.append(
+                    f"[Полный архив всей переписки ({len(history)} сообщений) сохранен в локальном файле песочницы `{ctx_file.name}`. "
+                    f"Ниже показаны последние {len(inline_lines)} сообщений. Если пользователь просит проанализировать всю переписку или вспомнить старые события, обязательно прочитай `{ctx_file.name}` через `view_file`.]"
+                )
+            except Exception:
+                pass
+
+        sections.append(f"=== История переписки из памяти (показаны последние {len(inline_lines)} из {len(history)} сообщений) ===")
+        sections.extend(inline_lines)
         sections.append("=================================")
 
     if attachment_notes:
@@ -223,33 +251,59 @@ def ask_antigravity(chat_id, prompt, media_list=None, save_to_memory=True, model
     cmd = [
         agy_bin,
         "--model", clean_model,
-        "--print", full_prompt
+        "--dangerously-skip-permissions",
+        "--print", "",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json"
     ]
+
+    stream_payload = json.dumps({
+        "event": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": full_prompt}]
+        }
+    }, ensure_ascii=False) + "\n"
 
     try:
         proc = subprocess.run(
             cmd,
             cwd=str(SANDBOX_DIR),
+            input=stream_payload,
             capture_output=True,
             text=True,
-            timeout=90
+            timeout=150
         )
         raw_output = proc.stdout or ""
 
-        # Filter out Google Init and CLI logging banners
-        clean_lines = []
+        reply_text = ""
+        stream_error = ""
+        deltas = []
         for line in raw_output.splitlines():
             l_str = line.strip()
-            if l_str.startswith("ERROR: logging before google.Init"):
+            if not l_str.startswith("{"):
                 continue
-            if "YOLO mode enabled" in l_str or "Model initialized" in l_str:
+            try:
+                ev = json.loads(l_str)
+            except Exception:
                 continue
-            clean_lines.append(line)
+            ev_type = ev.get("event")
+            if ev_type == "step_update":
+                su = ev.get("step_update", {})
+                if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                    deltas.append(su["text_delta"])
+            elif ev_type == "result":
+                res = ev.get("result", {})
+                if res.get("response"):
+                    reply_text = res["response"].strip()
+                if res.get("status") == "ERROR" and res.get("error"):
+                    stream_error = res["error"]
 
-        reply_text = "\n".join(clean_lines).strip()
+        if not reply_text and deltas:
+            reply_text = "".join(deltas).strip()
 
-        if not reply_text and proc.returncode != 0:
-            err_msg = proc.stderr.strip() or f"Код ошибки {proc.returncode}"
+        if not reply_text and (stream_error or proc.returncode != 0):
+            err_msg = stream_error or proc.stderr.strip() or f"Код ошибки {proc.returncode}"
             return None, f"Сбой вызова Antigravity: {err_msg}", clean_model, len(history)
 
         if not reply_text:
